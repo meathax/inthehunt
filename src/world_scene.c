@@ -1382,7 +1382,7 @@ static void transport(const WorldSceneFx *fx)
             static const float gains[]={1.30f,1.48f,1.68f,1.90f};
             unsigned level=fx->headlight_level & 3;
             float gain=gains[level];
-            e[0]=(nose-g.shake_x/g.k)*.5f;e[1]=(bow[1]-g.shake_y/g.k)*.5f;e[2]=ranges[level];e[3]=(float)bow[2];
+            e[0]=(nose-(float)g.shake_x/g.k)*.5f;e[1]=(bow[1]-(float)g.shake_y/g.k)*.5f;e[2]=ranges[level];e[3]=(float)bow[2];
             e[4]=2.8f*gain;e[5]=1.94f*gain;e[6]=.94f*gain;e[7]=0;
         }
         gpu_light->count=lamps+light_count;

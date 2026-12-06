@@ -232,7 +232,6 @@ void world_shadow_begin_pass(const uint8_t *ram, uint8_t *tiles, const uint16_t 
            playfield only where a stage scrolls it per line. */
         if (l == 0 && !(m & 0x40)) continue;
         unsigned scroll_reg = word(ram + 0xb706 + 4 * l);
-        unsigned scroll_y = word(ram + 0xb708 + 4 * l);
         /* Alias choice follows the layer register, which advances smoothly
            with the camera. Per-line scroll bands sample the same world
            within their offset from it; lines that do not scroll (the HUD,
@@ -355,8 +354,6 @@ void world_shadow_debug(const uint8_t *ram, unsigned long ticks)
     fprintf(stderr, "%lu shadow b700 %04x cam %04x", ticks, word(ram + 0xb700), word(ram + 0xb70a));
     if (getenv("WORLD_SHADOW_ROWS")) {
         fprintf(stderr, " regs %04x %04x %04x rs:", word(ram + 0xb706), word(ram + 0xb70a), word(ram + 0xb70e));
-        extern uint8_t *world_shadow_debug_tiles;
-static uint16_t layer_master_dbg[3];
         fprintf(stderr, " m %04x %04x %04x", layer_master_dbg[0], layer_master_dbg[1], layer_master_dbg[2]);
         for (unsigned p = 0; p < 4; ++p) { fprintf(stderr, " P%u:", p); for (unsigned r = 40; r < 50; ++r) fprintf(stderr, "%u", row_fixed[p][r]); }
         for (unsigned l = 0; l < 3; ++l) { fprintf(stderr, " L%u", l);
