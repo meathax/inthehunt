@@ -21,6 +21,7 @@ __pycache__/
 *.log
 /build/
 /tools/*
+!/tools/test_window_input.c
 !/tools/test_surface_enemy_dispatch.c
 !/tools/test_wide_effects.c
 !/tools/test_wide_entrances.c

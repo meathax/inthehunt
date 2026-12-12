@@ -30,6 +30,15 @@ static WORD pad_buttons[2];
 static SHORT pad_lx[2], pad_ly[2];
 static int last_device_pad;
 static int button_activity;
+static int rumble_active;
+static DWORD rumble_until;
+
+static void clear_pad_input(void)
+{
+    memset(pad_buttons, 0, sizeof pad_buttons);
+    memset(pad_lx, 0, sizeof pad_lx);
+    memset(pad_ly, 0, sizeof pad_ly);
+}
 static int fullscreen;
 static RECT windowed_rect;
 
@@ -312,6 +321,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
         return DefWindowProcW(hwnd, message, wp, lp);
     case WM_KILLFOCUS:
         memset(keys, 0, sizeof keys);
+        clear_pad_input();
+        if (rumble_active) world_window_rumble(0, 0);
         return 0;
     case 0x02e0: { /* WM_DPICHANGED, including builds with older SDK headers. */
         const RECT *bounds = (const RECT *)lp;
@@ -489,7 +500,7 @@ int world_window_poll(uint16_t *pads, uint16_t *system)
     if (GetForegroundWindow() == window)
         for (unsigned player = 0; player < 2; ++player) poll_controller(player, &held, &buttons);
     else
-        memset(pad_buttons, 0, sizeof pad_buttons), memset(pad_lx, 0, sizeof pad_lx), memset(pad_ly, 0, sizeof pad_ly);
+        clear_pad_input();
     *pads = (uint16_t)~held;
     *system = (uint16_t)~buttons;
     return 1;
@@ -506,19 +517,20 @@ int world_window_scale(void)
 }
 
 typedef DWORD (WINAPI *ControllerRumble)(DWORD, XINPUT_VIBRATION *);
-static DWORD rumble_until;
 
 /* Shake both pads for a moment; strength 0..65535. */
 void world_window_rumble(unsigned strength, unsigned milliseconds)
 {
-    if (!controller_library) return;
+    if (!controller_library || (strength && !world_window_focused())) return;
     ControllerRumble set = (ControllerRumble)(void *)GetProcAddress(controller_library, "XInputSetState");
     if (!set) return;
     XINPUT_VIBRATION v;
     v.wLeftMotorSpeed = (WORD)(strength > 65535 ? 65535 : strength);
     v.wRightMotorSpeed = (WORD)(strength > 65535 ? 65535 : strength) / 2;
     for (DWORD player = 0; player < 2; ++player) set(player, &v);
-    rumble_until = strength ? GetTickCount() + milliseconds : 0;
+    /* Zero is a valid deadline when the millisecond counter wraps. */
+    rumble_active = strength != 0;
+    rumble_until = GetTickCount() + milliseconds;
 }
 
 void world_window_present(const uint32_t *pixels, int k, unsigned src_width)
@@ -526,7 +538,7 @@ void world_window_present(const uint32_t *pixels, int k, unsigned src_width)
     if (!window || !pixels) return;
     if (k < 1 || k > MAX_K) k = 1;
     source_w = src_width;
-    if (rumble_until && (LONG)(GetTickCount() - rumble_until) >= 0) world_window_rumble(0, 0);
+    if (rumble_active && (LONG)(GetTickCount() - rumble_until) >= 0) world_window_rumble(0, 0);
     if (world_gpu_visible()) {
         if (IsIconic(window)) return;
         world_gpu_present(pixels, k, source_time, source_w);
@@ -547,6 +559,8 @@ void world_window_present(const uint32_t *pixels, int k, unsigned src_width)
 
 void world_window_close(void)
 {
+    if (rumble_active) world_window_rumble(0, 0);
+    clear_pad_input();
     world_gpu_close();
     if (window) DestroyWindow(window);
     if (discovery_thread) {
