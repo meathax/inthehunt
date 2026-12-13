@@ -33,3 +33,5 @@ __pycache__/
 /artwork/screenshots/*
 !/artwork/screenshots/lighting-ice.png
 !/artwork/screenshots/lighting-stages.png
+!/tools/test_world_import.c
+!/tools/test_world_import.ps1

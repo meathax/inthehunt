@@ -1,7 +1,6 @@
 /* Native, hash-checked ROM importer.
  *
- * Windows' own tar.exe (bsdtar, Windows 10 1803+) unpacks the user's ZIP or 7z
- * into a private scratch folder; every member is then identified only by its
+ * Standard ZIP and 7z members are decoded in memory and identified by their
  * SHA-1. Regional chips are rebuilt into World chips with the copy-range tables
  * in world_regions.inc and must match the World SHA-1 before they are used.
  * The cache format (native-import.ok) is unchanged from earlier releases. */
@@ -13,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "third_party/puff/puff.h"
+#include "third_party/lzma-sdk/7z.h"
+#include "third_party/lzma-sdk/7zCrc.h"
 #include "world_import.h"
 #include "world_regions.inc"
 
@@ -499,14 +501,18 @@ static int run_tar(const wchar_t *directory, DWORD *exit_code)
     return ok;
 }
 
-static int process_member(Import *im, const wchar_t *path, long long length)
+static int wanted_size(const Import *im, uint64_t length)
 {
-    int wanted = 0;
-    for (uint32_t i = 0; i < im->chip_count; ++i) if (im->chips[i]->size == length && !im->data[i]) wanted = 1;
-    if (!wanted) return 1;
-    size_t size;
-    uint8_t digest[32], *data = read_file(path, &size, MAX_FILE_BYTES);
-    if (!data) return fail(im, L"Cannot read a member of the ROM archive.");
+    if (length > MAX_FILE_BYTES) return 0;
+    for (uint32_t i = 0; i < im->chip_count; ++i)
+        if (im->chips[i]->size == length && !im->data[i]) return 1;
+    return 0;
+}
+
+/* Takes ownership, including on error. */
+static int process_member(Import *im, uint8_t *data, size_t size)
+{
+    uint8_t digest[32];
     if (!hash_buffer(BCRYPT_SHA1_ALGORITHM, data, size, digest)) { free(data); return fail(im, L"Cannot hash ROM data."); }
     for (uint32_t i = 0; i < im->chip_count; ++i) {
         const WorldChip *chip = im->chips[i];
@@ -542,6 +548,119 @@ static int process_member(Import *im, const wchar_t *path, long long length)
     return 1;
 }
 
+/* Classic ZIP. Use the central directory for sizes, including entries written
+ * with data descriptors. No archive-provided path is ever opened. */
+static unsigned le16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
+static unsigned le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+
+static int decode_zip(Import *im, const uint8_t *buf, size_t size)
+{
+    if (size < 22) return 0;
+    size_t end = size - 22;
+    while (le32(buf + end) != 0x06054b50 || le16(buf + end + 20) != size - end - 22) {
+        if (!end || size - end >= 65535 + 22) return 0;
+        --end;
+    }
+    if (le32(buf + end + 4)) return 0;
+    size_t pos = le32(buf + end + 16);
+    unsigned count = le16(buf + end + 10);
+    if (pos > end || end - pos != le32(buf + end + 12) || count == 65535) return 0;
+    int complete = 1;
+    for (unsigned i = 0; i < count && im->found < im->chip_count; ++i) {
+        if (pos > end || end - pos < 46 || le32(buf + pos) != 0x02014b50) return 0;
+        const uint8_t *entry = buf + pos;
+        pos += 46 + le16(entry + 28) + le16(entry + 30) + le16(entry + 32);
+        size_t length = le32(entry + 24), packed = le32(entry + 20);
+        if (!wanted_size(im, length)) continue;
+        unsigned method = le16(entry + 10);
+        if ((le16(entry + 8) & 1) || (method != 0 && method != 8)) { complete = 0; continue; }
+        size_t off = le32(entry + 42);
+        if (off > end || end - off < 30 || le32(buf + off) != 0x04034b50) return 0;
+        off += 30 + le16(buf + off + 26) + le16(buf + off + 28);
+        if (off > end || packed > end - off || (!method && packed != length)) return 0;
+        uint8_t *data = malloc(length);
+        if (!data) return -1;
+        unsigned long out = (unsigned long)length, in = (unsigned long)packed;
+        if (!method) memcpy(data, buf + off, length);
+        else if (puff(data, &out, buf + off, &in) || out != length) {
+            free(data);
+            complete = 0;
+            continue;
+        }
+        if (!process_member(im, data, length)) return -1;
+    }
+    return complete;
+}
+
+typedef struct { ISeekInStream stream; FILE *file; } ArchiveStream;
+
+static SRes archive_read(ISeekInStreamPtr stream, void *buf, size_t *size)
+{
+    FILE *file = ((const ArchiveStream *)stream)->file;
+    *size = fread(buf, 1, *size, file);
+    return ferror(file) ? SZ_ERROR_READ : SZ_OK;
+}
+
+static SRes archive_seek(ISeekInStreamPtr stream, Int64 *pos, ESzSeek origin)
+{
+    FILE *file = ((const ArchiveStream *)stream)->file;
+    if (_fseeki64(file, *pos, origin)) return SZ_ERROR_READ;
+    *pos = _ftelli64(file);
+    return *pos < 0 ? SZ_ERROR_READ : SZ_OK;
+}
+
+static void *archive_alloc(ISzAllocPtr alloc, size_t size)
+{
+    (void)alloc;
+    return size && size <= MAX_FILE_BYTES ? malloc(size) : NULL;
+}
+
+static void archive_free(ISzAllocPtr alloc, void *data)
+{
+    (void)alloc;
+    free(data);
+}
+
+static BOOL CALLBACK init_crc(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    CrcGenerateTable();
+    return TRUE;
+}
+
+static int decode_7z(Import *im, FILE *file)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, init_crc, NULL, NULL);
+    const ISzAlloc alloc = {archive_alloc, archive_free};
+    ArchiveStream source = {{archive_read, archive_seek}, file};
+    Byte buffer[16384], *block = NULL;
+    CLookToRead2 input = {0};
+    LookToRead2_CreateVTable(&input, 0);
+    input.realStream = &source.stream;
+    input.buf = buffer;
+    input.bufSize = sizeof buffer;
+    CSzArEx db;
+    SzArEx_Init(&db);
+    UInt32 index = UINT32_MAX;
+    size_t capacity = 0;
+    int ok = SzArEx_Open(&db, &input.vt, &alloc, &alloc) == SZ_OK;
+    for (UInt32 i = 0; ok && i < db.NumFiles && im->found < im->chip_count; ++i) {
+        if (SzArEx_IsDir(&db, i) || !wanted_size(im, SzArEx_GetFileSize(&db, i))) continue;
+        size_t offset, size;
+        if (SzArEx_Extract(&db, &input.vt, i, &index, &block, &capacity,
+                           &offset, &size, &alloc, &alloc) != SZ_OK) { ok = 0; break; }
+        /* The SDK reuses the solid block for subsequent members. */
+        uint8_t *data = malloc(size);
+        if (!data) { ok = -1; break; }
+        memcpy(data, block + offset, size);
+        if (!process_member(im, data, size)) { ok = -1; break; }
+    }
+    free(block);
+    SzArEx_Free(&db, &alloc);
+    return ok;
+}
+
 static int walk(Import *im, const wchar_t *directory, int depth)
 {
     wchar_t pattern[PATH_CHARS], child[PATH_CHARS];
@@ -554,21 +673,42 @@ static int walk(Import *im, const wchar_t *directory, int depth)
         if (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..") ||
             (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !join(child, directory, found.cFileName)) continue;
         if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = walk(im, child, depth + 1);
-        else ok = process_member(im, child, ((long long)found.nFileSizeHigh << 32) | found.nFileSizeLow);
+        else if (wanted_size(im, ((uint64_t)found.nFileSizeHigh << 32) | found.nFileSizeLow)) {
+            size_t size;
+            uint8_t *data = read_file(child, &size, MAX_FILE_BYTES);
+            ok = data ? process_member(im, data, size) : fail(im, L"Cannot read a member of the ROM archive.");
+        }
     } while (ok && im->found < im->chip_count && FindNextFileW(find, &found));
     FindClose(find);
     return ok;
 }
 
-/* Unpacks one archive into scratch\<slot> and collects chips. Returns 0 only on a hard error. */
+/* Fall back to bsdtar for other compression methods and large archives. */
 static int read_archive(Import *im, const wchar_t *archive, const wchar_t *scratch, int slot, int *decoded)
 {
     wchar_t directory[PATH_CHARS], name[16], copy[PATH_CHARS];
+    FILE *file = _wfopen(archive, L"rb");
+    if (!file) return fail(im, L"Cannot read the ROM archive.");
+    uint8_t signature[6];
+    int seven = fread(signature, 1, sizeof signature, file) == sizeof signature &&
+                !memcmp(signature, "7z\xbc\xaf\x27\x1c", sizeof signature);
+    rewind(file);
+    int result = seven ? decode_7z(im, file) : 0;
+    fclose(file);
+    if (!seven) {
+        size_t size;
+        uint8_t *buf = read_file(archive, &size, MAX_FILE_BYTES);
+        if (buf) result = decode_zip(im, buf, size);
+        free(buf);
+    }
+    if (result < 0) return fail(im, L"Cannot process ROM data. Check available memory.");
+    *decoded = result || im->found == im->chip_count;
+    if (*decoded) return 1;
     DWORD code = 1;
     swprintf(name, 16, L"a%d", slot);
     if (!join(directory, scratch, name) || !CreateDirectoryW(directory, NULL) || !join(copy, directory, L"archive") ||
         !CopyFileW(archive, copy, TRUE)) return fail(im, L"Cannot copy the ROM archive into the game folder.");
-    if (!run_tar(directory, &code)) return fail(im, L"Windows tar.exe is required to read ROM archives (Windows 10 1803 or later).");
+    if (!run_tar(directory, &code)) return fail(im, L"Cannot decode this archive and could not start Windows tar.exe. Check the archive or repack it as a standard Deflate ZIP.");
     DeleteFileW(copy);
     /* Members are identified only by hash, so a partly unreadable archive can still supply every chip. */
     *decoded = code == 0;

@@ -10,6 +10,8 @@ FILES = {
     "recomplauncher.json": "recomplauncher.json",
     "RELEASE-NOTES.txt": "RELEASE-NOTES.txt",
     # Notices for third-party code compiled into the executable.
+    "LICENSES/puff.txt": "src/third_party/puff/puff.h",
+    "LICENSES/LZMA-SDK.md": "src/third_party/lzma-sdk/README.md",
     "LICENSES/MAME-Timing-BSD-3-Clause.txt": "LICENSES/MAME-Timing-BSD-3-Clause.txt",
     "LICENSES/ymfm-BSD-3-Clause.txt": "LICENSES/ymfm-BSD-3-Clause.txt",
     "LICENSES/GA20-BSD-3-Clause.txt": "LICENSES/GA20-BSD-3-Clause.txt",

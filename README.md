@@ -32,6 +32,8 @@ Irem’s 1993 submarine shooter runs natively on Windows using your own MAME ROM
 
 On Windows 10 or 11 x64, extract the [Windows release ZIP](https://github.com/meathax/inthehunt/releases/latest/download/InTheHunt-Windows-x64.zip), open `InTheHunt.exe` and select your own MAME ROM archive (ZIP or 7z). Setup imports it once and starts the game.
 
+Setup reads standard ZIP (stored or Deflate) and 7z (LZMA or LZMA2) archives directly. For unusual compression methods or large archives, it can fall back to Windows `tar.exe`. If that fails, repack the files as a Deflate ZIP.
+
 Use a merged archive, a complete non-merged set, or a split clone with its parent (`inthunt.zip` or `inthunt.7z`) in the same folder. World, US (`inthuntu`), Japan (`kaiteids`) and Korea (`inthuntk`) imports all run the World edition. See the [release notes](https://github.com/meathax/inthehunt/releases/latest) or [report a bug](https://github.com/meathax/inthehunt/issues).
 
 ## Build from source
