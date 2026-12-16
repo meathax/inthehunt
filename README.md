@@ -1,3 +1,5 @@
+**[Visit the In the Hunt game page](https://meathax.github.io/in-the-hunt.html)**
+
 # In the Hunt for Windows
 
 Irem’s 1993 submarine shooter runs natively on Windows using your own MAME ROM archive. Play all six stages and both endings solo or in local two-player co-op.
